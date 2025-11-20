@@ -44,111 +44,136 @@ function extractDeadline(text) {
   );
   if (explicitDate && explicitDate[0]) {
     return explicitDate[0];
-  }
+function cleanTranscription(text) {
+  if (!text) return "";
+  // enlève hésitations courantes et répétitions simples
+  const fillers = ["euh", "heu", "bon", "donc", "ben", "voilà", "ok", "hum"];
+  let cleaned = text
+    // normaliser espaces
+    .replace(/\s+/g, " ")
+    .trim();
 
-  // 2) Formats relatifs: "dans 3 mois", "avant 2 semaines", "sous 6 semaines"
-  const relativeDate = lower.match(
-    /(dans|avant|sous|d'ici)\s+(\d+)\s*(jours?|semaines?|mois|ans?)/
-  );
-  if (relativeDate && relativeDate[0]) {
-    return relativeDate[0];
-  }
+  // supprimer marqueurs oraux entre parenthèses ou crochets
+  cleaned = cleaned.replace(/[\[\(].*?[\]\)]/g, "");
 
-  // 3) Formats du type "3 mois", "90 jours" *mais seulement si* on parle bien d’échéance
-  const looseRelative = lower.match(/(\d+)\s*(jours?|semaines?|mois|ans?)/);
-  if (
-    looseRelative &&
-    (lower.includes("livraison") ||
-      lower.includes("deadline") ||
-      lower.includes("rendu"))
-  ) {
-    return "avant " + looseRelative[0];
-  }
+  // retirer hésitations isolées
+  fillers.forEach((f) => {
+    const re = new RegExp(`\\b${f}\\b`, "gi");
+    cleaned = cleaned.replace(re, "");
+  });
 
-  return null;
+  // enlever répétitions de mots adjacents (ex: "faire faire" -> "faire")
+  cleaned = cleaned.replace(/\b(\w+)(\s+\1\b)+/gi, "$1");
+
+  // nettoyer espaces restants
+  cleaned = cleaned.replace(/\s+/g, " ").trim();
+
+  // Corriger ponctuation multiple
+  cleaned = cleaned.replace(/\.{2,}/g, ".").replace(/\s+,/g, ",");
+
+  // Capitaliser première lettre
+  cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+
+  return cleaned;
 }
 
-
 function buildMissionFromText(text) {
-  const lower = text.toLowerCase();
+  const original = text || "";
+  const cleaned = cleanTranscription(original);
+  const lower = cleaned.toLowerCase();
 
-  // ---------- Extraction intelligente ----------
-  const deadline = extractDeadline(text);
+  // extractions existantes
+  const deadline = extractDeadline(cleaned);
 
   const budgetMatch = lower.match(
     /(budget|environ|près de|aux alentours de|entre)\s*([0-9\s.,]+(?:k|k€|€|euros)?)/i
   );
 
-
-
-
   const isRefonte = lower.includes("refonte") || lower.includes("refondre");
   const isBackoffice = lower.includes("backoffice") || lower.includes("back-office");
-  const wantsDashboard = lower.includes("tableau de bord") || lower.includes("dashboard");
-  const wantsAuth = lower.includes("auth") || lower.includes("login") || lower.includes("sécurité");
+  const wantsDashboard = lower.includes("tableau de bord") || lower.includes("dashboard") || lower.includes("reporting");
+  const wantsAuth = lower.includes("auth") || lower.includes("login") || lower.includes("sécurité") || lower.includes("authentification");
 
-  const bullets = [];
+  // Collecter tous les points importants (mots-clés et phrases courtes détectées)
+  const points = [];
+  // ajouter phrases clés complètes si elles existent (extraction naïve)
+  // découper en phrases simples
+  const sentences = cleaned.split(/[\.\?\!]\s*/).map(s => s.trim()).filter(Boolean);
+  sentences.forEach(s => {
+    // ne pas inventer : ne garder que si contient info utile
+    const sl = s.toLowerCase();
+    if (sl.includes("budget") || sl.match(/\d+\s*(€|euros|k€|k)/) || sl.includes("deadline") || sl.includes("pour") || sl.includes("avant") || sl.includes("d'ici") || sl.includes("refonte") || sl.includes("backoffice") || sl.includes("tableau de bord") || sl.includes("auth") || sl.includes("connexion")) {
+      points.push(s);
+    }
+  });
 
-  bullets.push(`Demande exprimée par le client : "${text}".`);
+  // Compléter par points basés sur mots-clés
+  if (isRefonte) points.push("Refonte mentionnée (reprise d'un existant).");
+  if (isBackoffice) points.push("Backoffice / espace interne évoqué.");
+  if (wantsDashboard) points.push("Besoin de tableau de bord / reporting.");
+  if (wantsAuth) points.push("Besoin d'authentification / gestion des accès.");
+  if (deadline) points.push(`Échéance repérée : ${deadline}`);
+  if (budgetMatch && budgetMatch[2]) points.push(`Montant/estimation mentionné : ${budgetMatch[2].trim()}`);
 
-  // Type de projet
-  if (isRefonte && isBackoffice) bullets.push("Projet identifié : refonte du backoffice existant.");
-  else if (isRefonte) bullets.push("Projet identifié : refonte d’un système existant.");
-  else if (isBackoffice) bullets.push("Projet identifié : création ou amélioration d’un backoffice interne.");
-  else bullets.push("Type de projet à clarifier (aucun mot-clé explicite détecté).");
-
-  // Fonctionnalités
-  if (wantsDashboard) bullets.push("Besoin détecté : tableau de bord / reporting.");
-  if (wantsAuth) bullets.push("Besoin détecté : connexion sécurisée / gestion des accès.");
-
-  // Deadline
-  if (deadline) {
-    bullets.push(`Deadline repérée : "${deadline}". Planification à valider avec le client.`);
-  } else {
-    bullets.push("Aucune deadline claire détectée. Une clarification est nécessaire.");
-  }
-
-    // --- Budget ---
-  let budgetText = null;
-  if (budgetMatch && budgetMatch[2] && /\d/.test(budgetMatch[2])) {
-    budgetText = budgetMatch[2].trim();
-  }
-
-  if (budgetText) {
-    bullets.push(`Budget détecté : "~${budgetText}". Validation requise.`);
-  } else if (lower.includes("budget")) {
-    bullets.push(
-      "Le client mentionne un budget, mais sans montant précis. À clarifier."
-    );
-  } else {
-    bullets.push(
-      "Budget non mentionné – prévoir estimation et fourchettes de coûts."
-    );
-  }
-
-  // Résumé dynamique
-  const summaryParts = [];
-  if (isRefonte) summaryParts.push("refonte");
-  if (isBackoffice) summaryParts.push("backoffice");
-  if (deadline) summaryParts.push(`délai : ${deadline}`);
-  if (budgetMatch) summaryParts.push(`budget estimé : ${budgetMatch[2]}`);
-
-  return {
-    summary: summaryParts.length
-      ? `Projet identifié : ${summaryParts.join(", ")}.`
-      : "Projet exprimé mais informations clés manquantes.",
+  // Construire les sections de la fiche mission
+  const fiche = {
+    title: "Fiche mission — synthèse de la transcription",
+    objectif: null, // phrase concise reformulée
+    keyPoints: [], // bullets
+    details: {
+      deadline: deadline || null,
+      budget: budgetMatch && budgetMatch[2] ? budgetMatch[2].trim() : null,
+      projectType: (isRefonte ? "refonte" : "") + (isBackoffice ? (isRefonte ? ", backoffice" : "backoffice") : "") || null,
+      features: [],
+    },
+    reformulation: cleaned,
+    recommandations: [],
+    summary: null,
     extracted: {
       deadline,
-      budget: budgetMatch ? budgetMatch[2].trim() : null,
-      projectType: summaryParts.join(", ") || "Non déterminé"
-    },
-    bullets,
+      budget: budgetMatch ? (budgetMatch[2] ? budgetMatch[2].trim() : null) : null,
+      projectType: (isRefonte || isBackoffice) ? ((isRefonte?"refonte":"") + (isRefonte && isBackoffice?", ":"") + (isBackoffice?"backoffice":"")) : null
+    }
   };
-}
 
+  // objective: tenter de former une phrase concise à partir des points / premières phrases
+  if (points.length) {
+    fiche.objectif = points[0].endsWith('.') ? points[0] : points[0] + '.';
+  } else if (sentences.length) {
+    fiche.objectif = sentences[0].endsWith('.') ? sentences[0] : sentences[0] + '.';
+  } else {
+    fiche.objectif = "Objectif à préciser avec le client.";
+  }
+
+  // keyPoints: garder les points trouvés sans inventer
+  fiche.keyPoints = points.map(p => p.endsWith('.') ? p : p + '.');
+
+  // details.features
+  if (wantsDashboard) fiche.details.features.push('Tableau de bord / reporting');
+  if (wantsAuth) fiche.details.features.push('Authentification / gestion des accès');
+
+  // recommandations: éléments à clarifier (règle 1: ne rien inventer)
+  if (!fiche.details.deadline) fiche.recommandations.push('Clarifier la deadline (date ou délai précis).');
+  if (!fiche.details.budget) fiche.recommandations.push('Demander une fourchette budgétaire ou un montant estimé.');
+  if (!fiche.details.projectType) fiche.recommandations.push('Préciser le type de projet (refonte, nouvelle fonctionnalité, backoffice, etc.).');
+
+  // résumé final (concise mais complet)
+  const summaryParts = [];
+  if (fiche.extracted.projectType) summaryParts.push(`Type: ${fiche.extracted.projectType}`);
+  if (fiche.details.features.length) summaryParts.push(`Fonctionnalités: ${fiche.details.features.join(', ')}`);
+  if (fiche.details.deadline) summaryParts.push(`Échéance: ${fiche.details.deadline}`);
+  if (fiche.details.budget) summaryParts.push(`Budget: ${fiche.details.budget}`);
+
+  fiche.summary = summaryParts.length ? summaryParts.join(' • ') : 'Informations clés incomplètes — cf. recommandations.';
+
+  return fiche;
+}
 
 app.listen(port, () => {
   console.log(`Serveur API mission à l'écoute sur http://localhost:${port}`);
 });
+      }
+
+    };
 
 
